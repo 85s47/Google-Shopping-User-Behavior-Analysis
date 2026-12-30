@@ -1,4 +1,4 @@
-"""Build three full-window base tables from Step 8 with bounded batch reads.
+"""Build four full-window base tables from Step 8 with bounded batch reads.
 
 Run from the project root with python scripts/build_base_tables.py.
 unique_* counts consolidated hourly keys; raw_* sums original record counts.
@@ -6,6 +6,7 @@ These are descriptive tables. Restrict inputs to history before model training.
 """
 
 import argparse
+import os
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import batched
@@ -17,7 +18,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[1]
-DIMENSIONS = {"user_id": "user_base", "item_id": "item_base", "time": "time_base"}
+DIMENSIONS = {
+    "user_id": "user_base",
+    "item_id": "item_base",
+    "item_category": "category_base",
+    "time": "time_base",
+}
 BEHAVIORS = {1: "views", 2: "favorites", 3: "carts", 4: "purchases"}
 FLAGS = [
     "raw_events_iqr",
@@ -101,7 +107,8 @@ def _aggregate(path: Path, key: str) -> pd.DataFrame:
         fields["distinct_items"] = ("item_id", "nunique")
     else:
         fields["item_category"] = ("item_category", "first")
-    fields["distinct_categories"] = ("item_category", "nunique")
+    if key != "item_category":
+        fields["distinct_categories"] = ("item_category", "nunique")
     table = data.groupby(key, sort=True).agg(**fields).reset_index()
     if key == "item_id" and not table["distinct_categories"].eq(1).all():
         raise ValueError(
@@ -122,7 +129,9 @@ def _join_flags(table: pd.DataFrame, reference: pd.DataFrame) -> pd.DataFrame:
     return joined
 
 
-def _build(source: Path, target: Path, key: str, reference: pd.DataFrame) -> None:
+def _build(
+    source: Path, target: Path, key: str, reference: pd.DataFrame | None = None
+) -> None:
     """Compute two partitions at a time and stream the result to one file."""
     with TemporaryDirectory(dir=target.parent) as tmp:
         parts = _partition(source, Path(tmp), key)
@@ -139,6 +148,8 @@ def _build(source: Path, target: Path, key: str, reference: pd.DataFrame) -> Non
                         hours.append(table)
                         continue
                     if key == "user_id":
+                        if reference is None:
+                            raise ValueError("Missing user activity flags.")
                         table = _join_flags(table, reference)
                     _write_group(writer, table, key)
             if hours:
@@ -159,7 +170,8 @@ def _schema(key: str) -> pa.Schema:
         types["distinct_items"] = pa.int32()
     else:
         types["item_category"] = pa.string()
-    types["distinct_categories"] = pa.int32()
+    if key != "item_category":
+        types["distinct_categories"] = pa.int32()
     if key == "time":
         types.update(date=pa.date32(), hour=pa.uint8())
     if key == "user_id":
@@ -177,11 +189,13 @@ def _check(path: Path, key: str, expected: Counter[str]) -> int:
     sums: Counter[str] = Counter()
     seen = set()
     with pq.ParquetFile(path) as reader:
+        if not reader.schema_arrow.equals(_schema(key)):
+            raise ValueError(f"Schema mismatch in {path.name}")
         for i in range(reader.num_row_groups):
             data = reader.read_row_group(i).to_pandas(types_mapper=pd.ArrowDtype)
             if data.isna().any().any() or not data[key].is_unique:
                 raise ValueError(f"Null or non-unique key in {path.name}")
-            # User/item files contain exactly one row group for each hash bucket.
+            # Each non-time table contains exactly one row group for each hash bucket.
             if key != "time":
                 buckets = _bucket_ids(data[key]).unique()
                 if len(buckets) != 1 or int(buckets[0]) in seen:
@@ -198,6 +212,17 @@ def _check(path: Path, key: str, expected: Counter[str]) -> int:
                     raise ValueError("Weighted count below unique count.")
             if key != "user_id" and (data.distinct_buyers > data.distinct_users).any():
                 raise ValueError("More buyers than active users.")
+            if key == "item_category":
+                if (
+                    (data.distinct_items < 1).any()
+                    or (data.distinct_users < 1).any()
+                    or (data.distinct_buyers < 0).any()
+                    or (data.distinct_buyers > data.unique_purchases).any()
+                    or (data.distinct_buyers.eq(0) != data.raw_purchases.eq(0)).any()
+                    or (data.active_days < 1).any()
+                    or (data.first_hour > data.last_hour).any()
+                ):
+                    raise ValueError("Invalid category summary.")
             sums.update({field: int(data[field].sum()) for field in expected})
         count = reader.metadata.num_rows
     if sums != expected:
@@ -205,14 +230,61 @@ def _check(path: Path, key: str, expected: Counter[str]) -> int:
     return int(count)
 
 
+def check_category_items(category: Path, items: Path) -> None:
+    """Reconcile additive counts per category against the item dimension."""
+    fields = [
+        f"{prefix}_{name}"
+        for name in ("events", *BEHAVIORS.values())
+        for prefix in ("raw", "unique")
+    ]
+    partial = []
+    with pq.ParquetFile(items) as reader:
+        for batch in reader.iter_batches(
+            batch_size=BATCH_SIZE, columns=["item_category", *fields]
+        ):
+            df = batch.to_pandas()
+            df["distinct_items"] = 1
+            partial.append(df.groupby("item_category", sort=False).sum())
+    if not partial:
+        raise ValueError("Empty item table.")
+    expected = pd.concat(partial).groupby(level=0).sum().sort_index()
+    actual = pd.read_parquet(category).set_index("item_category").sort_index()
+    if not actual[expected.columns].astype("int64").equals(expected):
+        raise ValueError("Category totals or item counts disagree with item_base.")
+
+
+def add_category(root: Path) -> Path:
+    """Extend an existing three-table run without modifying existing outputs."""
+    source = root / "data/processed/user_behavior_clean.parquet"
+    folder = root / "data/interim/base_tables"
+    target = folder / "category_base.parquet"
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f"Existing output protected: {target}")
+    controls = _source_totals(source)
+    for key, name in DIMENSIONS.items():
+        if key != "item_category":
+            _check(folder / f"{name}.parquet", key, controls)
+    print("Existing user, item and time tables reconciled.", flush=True)
+    with TemporaryDirectory(dir=folder, prefix=".category_") as tmp:
+        staged = Path(tmp) / target.name
+        _build(source, staged, "item_category")
+        count = _check(staged, "item_category", controls)
+        check_category_items(staged, folder / "item_base.parquet")
+        os.link(staged, target)
+    print(f"PASS | category_base: {count:,} rows")
+    print(f"Unique events: {controls['unique_events']:,}")
+    print(f"Raw events: {controls['raw_events']:,}")
+    return target
+
+
 def build_base_tables(root: Path) -> Path:
-    """Build and publish the user, item and observed-hour tables together.
+    """Build and publish the user, item, category and observed-hour tables together.
 
     Args:
         root: Project directory containing the Step 7.4 and Step 8 files.
 
     Returns:
-        New data/interim/base_tables directory with three verified Parquet files.
+        New data/interim/base_tables directory with four verified Parquet files.
 
     Raises:
         FileExistsError: A previous run already exists.
@@ -241,12 +313,24 @@ def build_base_tables(root: Path) -> Path:
                 raise ValueError("Missing users or stale Step 7.4 file.")
             mib = path.stat().st_size / 1024**2
             print(f"PASS | {name}: {count:,} rows, {mib:.2f} MiB")
+        check_category_items(
+            folder / "category_base.parquet", folder / "item_base.parquet"
+        )
         folder.rename(target)
-    print(f"All three tables reconciled: {target}")
+    print(f"All four tables reconciled: {target}")
     return target
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build Step 9 base tables.")
     parser.add_argument("--root", type=Path, default=ROOT)
-    build_base_tables(parser.parse_args().root)
+    parser.add_argument(
+        "--category-only",
+        action="store_true",
+        help="Add just category_base to an existing three-table run.",
+    )
+    args = parser.parse_args()
+    if args.category_only:
+        add_category(args.root)
+    else:
+        build_base_tables(args.root)
