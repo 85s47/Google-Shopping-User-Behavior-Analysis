@@ -1,6 +1,6 @@
 # Google Shopping 用户行为分析
 
-第一阶段将小时级用户行为日志整理为可复核的 Parquet 明细和三张基础表，为 SQL 分析与购买预测准备数据。当前结果覆盖 2025-11-18 至 2025-12-18，共 31 天、10,000 位用户、2,876,947 件商品和 8,916 个类目。
+第一阶段将小时级用户行为日志整理为可复核的 Parquet 明细和四张基础表，为 SQL 分析与购买预测准备数据。当前结果覆盖 2025-11-18 至 2025-12-18，共 31 天、10,000 位用户、2,876,947 件商品和 8,916 个类目。
 
 **计数约定**　清洗表每行对应一个「用户、商品、行为类型、小时」组合。对清洗表执行 `COUNT(*)` 得到 6,213,379 个组合，执行 `SUM(behavior_count)` 还原 12,256,906 条原始行为。购买记录数与订单数不能等同。
 
@@ -9,6 +9,7 @@
 | 文档 | 可以查到什么 |
 |---|---|
 | [第一阶段数据处理报告](docs/stage1_report.md) | 清洗决策、字段类型、中间表设计、SQL 计数口径 |
+| [特征拆分表](docs/feature_dictionary.xlsx) | 四张基础表的 68 个非主键字段，以及单独列出的第二阶段候选特征 |
 | [全量质量报告](results/data_quality_report.md) | 文件指纹、缺失、重复、异常用户和总量核对 |
 | [Pandas 与 Dask 对比](docs/pandas_vs_dask.md) | 同一计数任务的时间、内存与测试条件 |
 | [文献调研笔记](docs/recommendation_papers.md) | Wide & Deep、DIN、BST 与七天购买预测的关系 |
@@ -29,7 +30,16 @@ python -m pip install -r requirements.txt
 PYTHONPATH=scripts python -m unittest discover -s tests -v
 ```
 
-第一阶段包含 24 项测试，覆盖跨批次合并、异常阈值、非法输入、去重人数、输出保护、报告对账和两种读取方式的计数一致性。
+第一阶段包含 28 项测试，覆盖类目增量补表、跨商品买家去重、跨批次合并、异常阈值、非法输入、去重人数、输出保护、报告对账和两种读取方式的计数一致性。
+
+## 从三张表补充类目表
+
+已有用户、商品和时间三张基础表时，从项目根目录执行以下命令。第一条仅新增 `data/interim/base_tables/category_base.parquet`。如果类目文件已经存在，脚本会停止以防覆盖，复核时只需执行第二条。
+
+```bash
+python scripts/build_base_tables.py --category-only
+python scripts/generate_quality_report.py
+```
 
 ## 首次处理数据
 

@@ -38,12 +38,14 @@ def _compare_bucket(raw: pd.DataFrame, clean: pd.DataFrame) -> None:
         raise ValueError("Incorrect behavior_count in the cleaned table.")
 
 
-def _audit_source(source: Path, clean: Path) -> Counter[str]:
+def _audit_source(source: Path, clean: Path, category: Path) -> Counter[str]:
     """Replay the partition layout of preprocess_data and check all events."""
     with TemporaryDirectory() as tmp, pq.ParquetFile(clean) as parquet:
         parts = Path(tmp)
         totals = _partition(source, parts, CHUNK_SIZE)
         paths = sorted(parts.iterdir())
+        people: Counter[str] = Counter()
+        buyers: Counter[str] = Counter()
         if parquet.num_row_groups != len(paths) or not parquet.schema_arrow.equals(
             SCHEMA
         ):
@@ -51,9 +53,21 @@ def _audit_source(source: Path, clean: Path) -> Counter[str]:
         for i, path in enumerate(paths):
             events = parquet.read_row_group(i).to_pandas()
             _compare_bucket(pd.read_parquet(path), events)
+            # Each user belongs to a single verified user partition. Count
+            # category-user pairs here, independently of the category builder.
+            people.update(events.groupby(CATEGORY)["user_id"].nunique().to_dict())
+            purchases = events.loc[events.behavior_type.eq(4)]
+            buyers.update(purchases.groupby(CATEGORY)["user_id"].nunique().to_dict())
             totals["groups"] += int(events["behavior_count"].gt(1).sum())
             totals["keys"] += len(events)
             totals["weighted"] += int(events["behavior_count"].sum())
+    summary = pd.read_parquet(category).set_index(CATEGORY)
+    if (
+        not summary.index.is_unique
+        or summary.distinct_users.to_dict() != dict(people)
+        or summary.distinct_buyers.to_dict() != {c: buyers[c] for c in people}
+    ):
+        raise ValueError("Distinct category users or buyers do not reconcile.")
     if totals["rows"] != totals["weighted"]:
         raise ValueError("CSV row counts do not reconcile.")
     return totals
@@ -101,7 +115,12 @@ def _table_lines(folder: Path, totals: Counter[str]) -> list[str]:
         "| 表 | 每行代表 | 行数 | 文件大小 | 核对 |",
         "|---|---|---:|---:|---|",
     ]
-    units = {"user_id": "一位用户", "item_id": "一件商品", "time": "一个有行为的小时"}
+    units = {
+        "user_id": "一位用户",
+        "item_id": "一件商品",
+        "item_category": "一个商品类目",
+        "time": "一个有行为的小时",
+    }
     for key, name in base.DIMENSIONS.items():
         path = folder / f"{name}.parquet"
         n = base._check(path, key, totals)
@@ -146,7 +165,9 @@ def generate_report(root: Path) -> Path:
     stat = raw.stat()
     with raw.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    audit = _audit_source(raw, clean)
+    category = folder / "category_base.parquet"
+    audit = _audit_source(raw, clean, category)
+    base.check_category_items(category, folder / "item_base.parquet")
     totals = base._source_totals(clean)
     rows, keys = audit["rows"], audit["keys"]
     if (rows, keys) != (totals["raw_events"], totals["unique_events"]):
@@ -211,7 +232,7 @@ def generate_report(root: Path) -> Path:
         *table_lines,
         "",
         "逐表检查主键、空值、行内加总、两种口径下的总数及四类行为分项。"
-        "这三张表覆盖完整观察期。预测未来购买时应按预测截止时间重新聚合历史记录。",
+        "按类目复核商品数、行为总数、交互人数和购买人数。四张表覆盖完整观察期。预测未来购买时应按预测截止时间重新聚合历史记录。",
         "",
         "## 5. 复核信息",
         "",
