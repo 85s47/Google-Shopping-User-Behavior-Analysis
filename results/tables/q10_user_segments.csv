@@ -1,0 +1,12 @@
+segment,panel,users,buyers,raw_events,raw_purchases,avg_active_days,avg_buy_days,avg_inactive_days,user_pct,avg_events,avg_purchases,purchase_event_pct,buyer_pct,median_events_cutoff
+lower_high_share,behavior_segment,1426,1426,462848,16097,15.7041,5.1522,1.582,14.26,324.5778,11.2882,3.4778,100.0,747.0
+lower_other_buy,behavior_segment,2602,2602,1012238,10451,15.9316,2.6837,1.7148,26.02,389.0231,4.0165,1.0325,100.0,747.0
+lower_no_buy,behavior_segment,846,0,195898,0,9.9397,0.0,3.5485,8.46,231.5579,0.0,0.0,0.0,747.0
+higher_high_share,behavior_segment,595,595,931446,28015,26.0723,11.4286,0.2252,5.95,1565.4555,47.084,3.0077,100.0,747.0
+higher_other_buy,behavior_segment,4230,4230,9352062,65600,26.16,6.6277,0.313,42.3,2210.8894,15.5083,0.7014,100.0,747.0
+higher_no_buy,behavior_segment,176,0,301095,0,20.6761,0.0,1.0057,1.76,1710.767,0.0,0.0,0.0,747.0
+small_sample,behavior_segment,125,33,1319,42,2.064,0.288,10.832,1.25,10.552,0.336,3.1842,26.4,747.0
+recent_frequent,activity_segment,4121,4121,7945777,93010,25.6069,8.7173,0.2465,41.21,1928.1187,22.5698,1.1706,100.0,747.0
+recent_other,activity_segment,5403,4491,4214668,26100,17.3441,2.3498,1.0202,54.03,780.0607,4.8306,0.6193,83.1205,747.0
+inactive_7_13,activity_segment,303,189,74930,838,7.8515,1.4389,9.2343,3.03,247.2937,2.7657,1.1184,62.3762,747.0
+inactive_14plus,activity_segment,173,85,21531,257,4.0983,0.8382,19.5549,1.73,124.4566,1.4855,1.1936,49.1329,747.0
