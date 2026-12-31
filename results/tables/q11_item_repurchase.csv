@@ -1,0 +1,8 @@
+metric,numerator,denominator,pct
+buyers_multiple_dates_any_item,7746,8886,87.1708
+buyers_repeat_same_item,1588,8886,17.8708
+pairs_multiple_raw_records,10710,102996,10.3985
+pairs_multiple_hours,3049,102996,2.9603
+pairs_multiple_dates,2635,102996,2.5584
+pairs_repeat_7d,1483,71231,2.082
+items_with_repeat_buyers,2597,92753,2.7999
